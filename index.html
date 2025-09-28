@@ -1,0 +1,453 @@
+<!doctype html>
+<html lang="ar">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>طلبات المطبخ</title>
+<style>
+  body{font-family:Arial, sans-serif;background:#f2f2f2;padding:20px;direction:rtl;text-align:center}
+  h2{margin:0 0 14px}
+  #status{margin:8px 0;color:#b00020;font-weight:bold}
+  #soundControls{margin-bottom:15px}
+  #soundControls button{margin:5px;padding:10px 16px;font-size:15px;cursor:pointer;border-radius:8px;border:none;background:#4CAF50;color:white}
+  #orders{display:flex;flex-direction:column;gap:15px;align-items:center;margin-top:10px}
+  .order-frame{width:80%;border:2px solid #003366;border-radius:12px;padding:10px;margin-bottom:15px;background:#f9f9f9;box-shadow:0 2px 6px rgba(0,0,0,0.1)}
+  .item{width:80%;margin:auto;border:1px solid #ccc;background:#e8f0fe;border-radius:10px;padding:12px;box-shadow:0 2px 6px rgba(0,0,0,0.1);cursor:grab;transition:transform .5s ease,opacity .5s ease,max-height .5s ease,margin .5s ease,padding .5s ease,border-width .5s ease,background .4s ease;max-height:420px;overflow:hidden;margin-bottom:8px}
+  .item.swipe-right{opacity:0;transform:translateX(120vw)}
+  .item.swipe-left{opacity:0;transform:translateX(-120vw)}
+  .item.collapse{max-height:0;margin:0;padding:0;border-width:0}
+  .flash-red{animation:flashRed 1s infinite}
+  @keyframes flashRed{0%{background:red;color:white}50%{background:#fff;color:black}100%{background:red;color:white}}
+  .meta{font-size:13px;color:#333;margin-top:8px;display:flex;justify-content:space-between;align-items:center}
+  .elapsed-box{background:#ffd54f;padding:4px 10px;border-radius:20px;font-weight:bold;color:#000;box-shadow:0 2px 4px rgba(0,0,0,0.15);white-space:nowrap}
+  .item-details{display:flex;justify-content:space-between;gap:15px;font-size:14px}
+  .item-details p{margin:0;flex:1;text-align:center}
+  .order-title{font-weight:bold;font-size:16px;background:#003366;color:white;border-radius:8px;padding:6px 10px;margin-bottom:10px}
+</style>
+</head>
+<body>
+
+<h2>📋 طلبات المطبخ</h2>
+
+<div id="soundControls">
+  <button id="enableSound">تفعيل الصوت</button>
+  <button id="toggleSound">تشغيل الصوت</button>
+</div>
+
+<div id="status"></div>
+<div id="orders"></div>
+
+<audio id="notificationSound" src="https://cdn.pixabay.com/audio/2023/03/07/audio_4f5193c04c.mp3"></audio>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+import { getFirestore, collection, onSnapshot, doc, updateDoc, arrayRemove, deleteDoc } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+
+// ====== Firebase ======
+const firebaseConfig = {
+  apiKey: "AIzaSyC-CxVvanJhToBRrDU0t0t8RYsM1B-aDP8",
+  authDomain: "fish-market-9d53c.firebaseapp.com",
+  projectId: "fish-market-9d53c",
+  storageBucket: "fish-market-9d53c.appspot.com",
+  messagingSenderId: "483438888463",
+  appId: "1:483438888463:web:xxxxxxxxxxxxx"
+};
+const app = initializeApp(firebaseConfig);
+const db = getFirestore(app);
+
+// ====== صوت الإشعارات ======
+const ordersDiv = document.getElementById("orders");
+const statusDiv = document.getElementById("status");
+const sound = document.getElementById("notificationSound");
+let soundEnabled = false;
+let audioLoopInterval = null;
+
+document.getElementById("enableSound").addEventListener("click", ()=>{
+  soundEnabled = true;
+  document.getElementById("toggleSound").textContent = "إيقاف الصوت";
+  alert("تم تفعيل صوت الأوردر!");
+});
+document.getElementById("toggleSound").addEventListener("click", ()=>{
+  soundEnabled = !soundEnabled;
+  document.getElementById("toggleSound").textContent = soundEnabled ? "إيقاف الصوت" : "تشغيل الصوت";
+  if(!soundEnabled){
+    sound.pause(); sound.currentTime = 0;
+    if(audioLoopInterval) clearInterval(audioLoopInterval);
+    audioLoopInterval = null;
+  }
+});
+function playNotificationSoundLoop(){
+  if(!soundEnabled) return;
+  sound.currentTime = 0;
+  sound.play().catch(()=>{});
+  if(audioLoopInterval) clearInterval(audioLoopInterval);
+  audioLoopInterval = setInterval(()=>{
+    if(soundEnabled){ sound.currentTime = 0; sound.play().catch(()=>{}); }
+    else { clearInterval(audioLoopInterval); audioLoopInterval = null; }
+  },2000);
+}
+
+// ====== ترجمة يدوية (موجودة) ======
+const translations = {
+  sections: {
+    "cold_appetizers": "المقبلات الباردة",
+    "hot_appetizers": "المقبلات الساخنة",
+    "soup": "الشوربة",
+    "pasta": "المكرونة",
+    "Spice_tagin": "طواجن سبايسي",
+    "grilled_fried": "مشوي ومقلي",
+    "beef_chicken": "لحوم ودجاج",
+    "specialties": "الأطباق الخاصة",
+    "desserts": "الحلويات",
+    "soft_drinks": "مشروبات غازية",
+    "hot_drinks": "مشروبات ساخنة",
+    "Fresh_juices": "عصائر طازجة",
+    "rice_mixed_with": "أرز مع إضافات"
+  },
+  items: {
+    // " Table:1": "طاولة ",
+    "Colbacho": "كولباتشو",
+    "Shrimp Cocktail": "كوكتيل جمبري",
+    "Tuna Salad": "سلطة تونة",
+    "Creek Salad": "سلطة يونانية",
+    "Lebanese Mezze": "مزة لبنانية",
+    "Fish Market Salad": "سلطة فيش ماركت",
+    "Sardine": "سردين",
+    "Clams (100gr)": "محار (100 جرام)",
+    "Mussels (100gr)": "بلح البحر (100 جرام)",
+    "Calamari (100gr)": "سبيط (100 جرام)",
+    "Shrimps M (100gr)": "جمبري متوسط (100 جرام)",
+    "Garlic Bread": "خبز بالثوم",
+    "Crostino e Mozzarella": "كرستينو بموزاريلا",
+    "Crostino e Mozzarella & Shrimps": "كرستينو بموزاريلا وجمبري",
+    "Crostino e Mozzarella & Calamari": "كرستينو بموزاريلا وسبيط",
+    "Crostino e Mozzarella & Anchovies": "كرستينو بموزاريلا وأنشوجة",
+    "Seafood Soup (250gr)": "شوربة سي فود (250 جرام)",
+    "Tomato Soup": "شوربة طماطم",
+    "Vegetable Soup": "شوربة خضار",
+    "Lentil Soup": "شوربة عدس",
+    "Fish Soup": "شوربة سمك",
+    "Shrimp Soup": "شوربة جمبري",
+    "Special Seafood Soup": "شوربة سي فود خاصة",
+    "Pomodoro": "باستا بومودورو",
+    "Olio Alio": "باستا أوليو أوليو",
+    "Arabiatta": "باستا أرابياتا",
+    "Clams": "محار",
+    "Shrimps": "جمبري",
+    "Lobster (400gr)": "لوبستر (400 جرام)",
+    "Seafood": "مأكولات بحرية",
+    "Fish": "سمك",
+    "Baby Shrimps": "جمبري صغير",
+    "White Sauce": "صلصة بيضاء",
+    "Lobster (1kg)": "لوبستر (1 كجم)",
+    "Crabs (300gr)": "كابوريا (300 جرام)",
+    "Octopus (250gr)": "أخطبوط (250 جرام)",
+    "Calamari (250gr)": "سبيط (250 جرام)",
+    "White Snapper (500gr)": "سمك سنابر أبيض (500 جرام)",
+    "Soul Fish (500gr)": "سمك سول (500 جرام)",
+    "Sea Bass (For Two)": "قاروص لشخصين",
+    "Red Snapper (For Two)": "سنابر أحمر لشخصين",
+    "Barboni (250gr)": "باربوني (250 جرام)",
+    "Shrimps L (300gr)": "جمبري كبير (300 جرام)",
+    "Shrimps M (200gr)": "جمبري متوسط (200 جرام)",
+    "Fish Fillet (250gr)": "فيليه سمك (250 جرام)",
+    "Fish and Chips": "فيش أند تشيبس",
+    "Aragust Lobster (500gr)": "لوبستر أراجوست (500 جرام)",
+    "Bronze (300gr)": "برونز (300 جرام)",
+    "Octopus": "أخطبوط",
+    "Shrimps & Calamari (500gr)": "جمبري وسبيط (500 جرام)",
+    "Mixed Seafood Platter": "طبق مأكولات بحرية مشكل",
+    "Fritto Misto": "فريتو ميستو",
+    "Grilled Steak": "ستيك مشوي",
+    "Pepper Steak": "ستيك بالفلفل",
+    "Escalope Pane": "إسكالوب بانيه",
+    "Chicken Pane": "دجاج بانيه",
+    "Fruit Platter": "طبق فواكه",
+    "Ice Cream": "آيس كريم",
+    "Cola": "كوكاكولا",
+    "Fanta": "فانتا",
+    "Sprite": "سبرايت",
+    "Mineral Water Small": "مياه معدنية صغيرة",
+    "Mineral Water Large": "مياه معدنية كبيرة",
+    "Sparkling Water": "مياه غازية",
+    "Hibiscus (Karakade)": "كركديه",
+    "Iced Tea": "شاي مثلج",
+    "Tea": "شاي",
+    "Coffee": "قهوة",
+    "Anise Tea": "شاي يانسون",
+    "Tilia": "تيليا",
+    "Nescafe": "نسكافيه",
+    "Espresso": "إسبرسو",
+    "Cappuccino": "كابتشينو",
+    "Cafe Latte": "كافيه لاتيه",
+    "Hot Chocolate": "شوكولاتة ساخنة",
+    "Ginger Lemon Honey": "جنزبيل بالليمون والعسل",
+    "Ginger Orange": "جنزبيل بالبرتقال",
+    "Hot Cider": "سيدر ساخن",
+    "Fresh Cocktail": "كوكتيل فريش",
+    "Mango Juice": "عصير مانجو",
+    "Orange Juice": "عصير برتقال",
+    "Lemon Juice": "عصير ليمون",
+    "Strawberry Juice": "عصير فراولة"
+  
+  },
+  // بعض الخيارات هنا مخزنة كـ object باللغات — نُرجع الخاصية 'ar' عند الطلب
+  options: {
+    "grilled": { "ar":"مشوي", "fr":"grillé" },
+    "fried": { "ar":"مقلي" },
+    "plain": { "ar":"سادة" },
+    "creamy": { "ar":"كريمي" }
+  },
+  notes: {
+    "spicy": "حار",
+    "no salt": "بدون ملح",
+    "no onion": "بدون بصل"
+  }
+};
+
+// === مساعدات للبحث المرن عن المفتاح ===
+function normalizeKeyForLookup(s){
+  if(s === undefined || s === null) return "";
+  return String(s)
+    .trim()
+    .toLowerCase()
+    // استبدال شرطات ومسافات ب underscore
+    .replace(/[\s\-]+/g, "_")
+    // ازالة أحرف غير الكلمة/underscore/أرقام
+    .replace(/[^\w_]/g,"");
+}
+
+function findManualTranslation(type, text){
+  if(!text) return undefined;
+  if(!translations[type]) return undefined;
+  // direct exact match
+  if(translations[type][text] !== undefined) return translations[type][text];
+  // normalized key match
+  const norm = normalizeKeyForLookup(text);
+  if(translations[type][norm] !== undefined) return translations[type][norm];
+  // iterate keys: compare normalized keys (handles case differences, spaces, underscores, etc)
+  for(const k of Object.keys(translations[type])){
+    if(normalizeKeyForLookup(k) === norm) return translations[type][k];
+  }
+  return undefined;
+}
+
+// ==== جوجل ترجمة (fallback) ====
+async function fetchGoogleTranslate(text, target="ar"){
+  try{
+    const res = await fetch(`https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${target}&dt=t&q=${encodeURIComponent(text)}`);
+    const data = await res.json();
+    return data?.[0]?.[0]?.[0] ?? text;
+  }catch(e){
+    console.error("Translate error:", e);
+    return text;
+  }
+}
+
+// الدالة t: ترجمة مع البحث اليدوي ثم fallback لجوجل، وتخزين النتيجة
+async function t(type, text){
+  if(!text) return "—";
+  // لو النص أصلاً بالعربية، إرجاعه كما هو (اختياري — يفيد لما DB تكون عربية)
+  if(/[ء-ي]/.test(String(text))) return text;
+
+  // 1) بحث في الترجمات اليدوية بطريقة مرنة
+  const manual = findManualTranslation(type, text);
+  if(manual !== undefined){
+    // لو القيمة كائن (مثل options.grilled) -> إرجع الخاصية 'ar' إن وجدت
+    if(typeof manual === "object"){
+      if(manual.ar) return manual.ar;
+      // أما لو كان object غير متوقع، نرجع أول قيمة نصية فيه
+      const vals = Object.values(manual).filter(v => typeof v === "string");
+      if(vals.length) return vals[0];
+      return String(manual);
+    }
+    return manual;
+  }
+
+  // 2) fallback على Google Translate
+  const translated = await fetchGoogleTranslate(text, "ar");
+  translations[type] = translations[type] || {};
+  translations[type][text] = translated; // cache
+  return translated;
+}
+
+// ===== إدارة الأوردرات =====
+const registry = new Map();
+const localTimes = new Map();
+
+function setStatus(msg){ statusDiv.textContent = msg || ""; }
+function diffTime(fromDate){
+  const diffMs = Date.now() - fromDate.getTime();
+  const minutes = Math.floor(diffMs / 60000);
+  const seconds = Math.floor((diffMs % 60000) / 1000);
+  return { minutes, seconds };
+}
+function colorByMinutes(itemDiv, minutes){
+  itemDiv.classList.remove("flash-red");
+  if(minutes <= 5) itemDiv.style.background = "#add8e6";
+  else if(minutes <= 10) itemDiv.style.background = "#90ee90";
+  else if(minutes <= 18) itemDiv.style.background = "#ffa500";
+  else if(minutes <= 35) itemDiv.style.background = "#ff4c4c";
+  else itemDiv.classList.add("flash-red");
+}
+const fmtDate = (d)=> d.toLocaleString("en-GB",{day:"2-digit",month:"2-digit",year:"numeric",hour:"2-digit",minute:"2-digit",hour12:true});
+
+function ensureFrame(orderId){
+  let frameDiv = document.getElementById("frame_"+orderId);
+  if(!frameDiv){
+    frameDiv = document.createElement("div");
+    frameDiv.className = "order-frame";
+    frameDiv.id = "frame_"+orderId;
+    ordersDiv.appendChild(frameDiv);
+  }
+  return frameDiv;
+}
+
+function attachSwipeToRemove(div, orderId, itemObj, frameDiv){
+  let startX=0, isTouch=false;
+  const onStart = (e)=>{ isTouch = !!e.touches; startX = isTouch ? e.touches[0].clientX : e.clientX; };
+  const onEnd = async (e)=>{
+    const endX = isTouch ? e.changedTouches[0].clientX : e.clientX;
+    const delta = endX - startX;
+    if(Math.abs(delta) > 100){
+      div.classList.add(delta>0 ? "swipe-right" : "swipe-left");
+      setTimeout(()=> div.classList.add("collapse"), 200);
+      setTimeout(async ()=>{
+        try{ await updateDoc(doc(db,"orders",orderId), { items: arrayRemove(itemObj) }); }
+        catch(err){ try{ await deleteDoc(doc(db,"orders",orderId)); }catch(e){} }
+        div.remove();
+        registry.delete(div.id);
+        localTimes.delete(div.id);
+        if(frameDiv.querySelectorAll(".item").length === 0) frameDiv.remove();
+      },600);
+    }
+  };
+  div.addEventListener("mousedown", onStart);
+  div.addEventListener("mouseup", onEnd);
+  div.addEventListener("touchstart", onStart,{passive:true});
+  div.addEventListener("touchend", onEnd);
+}
+
+async function buildItemElement(orderId, itemObj, orderTime, frameDiv, isTitle=false){
+  const {minutes, seconds} = diffTime(orderTime);
+  const div = document.createElement("div");
+  div.className = "item";
+  div.id = orderId + "__" + itemObj.id;
+
+  if(isTitle){
+    const title = document.createElement("div");
+    title.className = "order-title";
+    title.textContent = await t('items', itemObj.name) || "—";
+    frameDiv.prepend(title);
+  }
+
+  // نضع نقاط بدل المحتوى الأولي عشان ترجمات جوجل تكتمل (async)
+  div.innerHTML = `
+    <div class="item-details">
+      <p><b>القسم:</b> ...</p>
+      <p><b>الاسم:</b> ...</p>
+      <p><b>الخيار:</b> ...</p>
+      <p><b>ملاحظات:</b> ...</p>
+    </div>
+    <div class="meta">
+      <span>📅 ${fmtDate(orderTime)}</span>
+      <span class="elapsed-box">مر ${minutes} دقيقة و ${seconds} ثانية</span>
+    </div>
+  `;
+  frameDiv.appendChild(div);
+  attachSwipeToRemove(div, orderId, itemObj, frameDiv);
+
+  // ترجمة الحقول (يمكن أن تتضمن fallback لجوجل)
+  const sectionText = await t('sections', itemObj.section);
+  const nameText = await t('items', itemObj.name);
+  const optionText = await t('options', itemObj.option);
+  const commentText = await t('notes', itemObj.comment);
+
+  const ps = div.querySelectorAll(".item-details p");
+  ps[0].innerHTML = `<b>القسم:</b> ${sectionText}`;
+  ps[1].innerHTML = `<b>الاسم:</b> ${nameText}`;
+  ps[2].innerHTML = `<b>الخيار:</b> ${optionText}`;
+  ps[3].innerHTML = `<b>ملاحظات:</b> ${commentText}`;
+
+  colorByMinutes(div, minutes);
+
+  if(!registry.has(div.id) && soundEnabled){ playNotificationSoundLoop(); }
+}
+
+function upsertOrderDoc(orderId,data){
+  const frame = ensureFrame(orderId);
+  const items = Array.isArray(data.items) ? data.items : [];
+  const expectedKeys = new Set();
+  for(const [index,itemObj] of items.entries()){
+    const key = orderId + "__" + itemObj.id;
+    expectedKeys.add(key);
+    if(!registry.has(key)){
+      const start = new Date(itemObj.timestamp?.seconds*1000 || Date.now());
+      localTimes.set(key,start);
+      buildItemElement(orderId,itemObj,start,frame,index===0);
+      registry.set(key,true);
+    }
+  }
+  Array.from(frame.querySelectorAll(".item")).forEach(child=>{
+    if(!expectedKeys.has(child.id)){
+      registry.delete(child.id);
+      localTimes.delete(child.id);
+      child.remove();
+    }
+  });
+  if(frame.querySelectorAll(".item").length===0) frame.remove();
+}
+
+function tickAll(){
+  registry.forEach((_,key)=>{
+    const el = document.getElementById(key);
+    if(!el) return;
+    const start = localTimes.get(key);
+    if(!start) return;
+    const {minutes,seconds} = diffTime(start);
+    const elapsed = el.querySelector(".elapsed-box");
+    if(elapsed) elapsed.textContent = `مر ${minutes} دقيقة و ${seconds} ثانية`;
+    colorByMinutes(el, minutes);
+  });
+}
+setInterval(tickAll,1000);
+
+// ===== Firebase snapshot =====
+try{
+  const colRef = collection(db,"orders");
+  onSnapshot(colRef, snapshot=>{
+    setStatus("");
+    if(snapshot.empty){
+      ordersDiv.innerHTML = "";
+      registry.clear();
+      localTimes.clear();
+      return;
+    }
+    snapshot.forEach(async docSnap=>{
+      const orderId = docSnap.id;
+      const data = docSnap.data();
+      await upsertOrderDoc(orderId, data);
+    });
+    tickAll();
+  }, err=>{
+    console.error(err);
+    setStatus("تعذر جلب البيانات من Firestore.");
+  });
+}catch(e){
+  console.error(e);
+  setStatus("فشل الاتصال بـ Firebase.");
+}
+
+</script>
+</body>
+</html>
+
+
+
+
+
+
+
+
+
+
